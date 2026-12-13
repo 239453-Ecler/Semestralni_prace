@@ -1,0 +1,90 @@
+clear all;
+clc;
+close all;
+
+% Základní parametry vstupního signálu
+fs = 48000;        % Vzorkovací frekvence 48 kHz
+t = 0:1/fs:0.03;   % Časová osa 
+f1 = 550;          % Frekvence 1. signálu 
+f2 = 1650;         % Frekvence 2. signálu 
+A1 = 6;            % Amplituda 1. signálu
+A2 = 4;            % Amplituda 2. signálu
+
+% Společné parametry experimentu
+A = A1 + A2;                                    % Výsledná amplituda vstupního signálu 
+T = 1 / fs;                                     % Vzorkovací perioda
+lambda = 1;                                     % Hranice překlápění 
+Omega = 2 * pi * f2;                            % Maximální úhlová frekvence signálu
+beta_g = ceil(A / (2 * lambda)) * (2 * lambda); % Horní odhad amplitudy
+J = round(6 * beta_g / lambda);                 % Výpočet délky úseku pro kappa_n
+
+% Generování základního vstupního signálu
+x = A1 * sin(2 * pi * f1 * t) + A2 * sin(2 * pi * f2 * t);
+
+% Definice modulo operátoru M_lambda a překlopení signálu
+M_lambda = @(f) 2 * lambda * ( (f / (2 * lambda) + 0.5) - floor(f / (2 * lambda) + 0.5) - 0.5 );
+x_mod = M_lambda(x);
+
+% Výpočet řádu diference N (na bitové hloubce nezávisí, pro toto nastavení N = 5)
+N = ceil((log(lambda) - log(beta_g)) / log(T * Omega * exp(1)));
+
+% Testované bitové hloubky (od 7 dolů po 1 bit)
+bits_vals = 7:-1:1;
+N_vals = repmat(N, size(bits_vals));
+SDR_vals = zeros(size(bits_vals));
+
+% Hlavní testovací cyklus přes jednotlivé bitové hloubky
+for i = 1 : length(bits_vals)
+    bits = bits_vals(i);
+    L = 2^bits;
+
+    % Rovnoměrná kvantizace modulo signálu
+    x_quant = (round((x_mod + lambda) / (2 * lambda) * (L - 1)) / (L - 1)) * (2 * lambda) - lambda;
+    y_eta = x_quant;
+
+    % Krok 2: N-tá diference
+    delta_N_y = diff(y_eta, N);
+
+    % Krok 3: Separace diference rezidua
+    delta_N_eg = M_lambda(delta_N_y) - delta_N_y;
+    s = delta_N_eg;
+
+    % Krok 4: Integrační cyklus pro n = 0 : N - 2
+    for n = 0 : N - 2
+        s = [0, cumsum(s)];
+        s = 2 * lambda * ceil(floor(s / lambda) / 2);
+        S2_s = [0, cumsum(s)];
+        kappa_n = floor((S2_s(1) - S2_s(J + 1)) / (12 * beta_g) + 0.5);
+        s = s + 2 * lambda * kappa_n;
+    end
+
+    % Krok 5: Rekonstrukce diskrétních vzorků
+    eps_final = [0, cumsum(s)];
+    gamma_final = eps_final + y_eta;
+
+    % Výpočet a uložení SDR
+    SDR_vals(i) = 10 * log10(sum(x.^2) / sum((x - gamma_final).^2));
+end
+
+% Výpis tabulky do konzole
+fprintf('------------------------------------------------\n');
+fprintf('| Počet bitů [bity] |   N   |    SDR [dB]      |\n');
+fprintf('------------------------------------------------\n');
+for i = 1 : length(bits_vals)
+    fprintf('| %17d | %5d | %16.2f |\n', bits_vals(i), N_vals(i), SDR_vals(i));
+end
+fprintf('------------------------------------------------\n');
+
+% Vykreslení grafu závislosti SDR na bitové hloubce (včetně mřížky)
+figure('Name', 'Závislost SDR na bitové hloubce', 'Position', [100, 100, 800, 500]);
+plot(bits_vals, SDR_vals, 'r-x', 'LineWidth', 1.6, 'MarkerSize', 7);
+set(gca, 'XDir', 'reverse');
+xticks(1:7);
+xlim([1, 7]);
+ylim([-200, 100]);
+box on;
+grid on;
+
+title(sprintf('Závislost SDR na bitové hloubce (\\lambda = %g, N = %d)', lambda, N), 'FontWeight', 'bold');
+xlabel('Počet bitů [bity]', 'FontWeight', 'bold');
+ylabel('SDR [dB]', 'FontWeight', 'bold');
