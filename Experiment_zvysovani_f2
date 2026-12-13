@@ -1,0 +1,89 @@
+clear all;
+clc;
+close all;
+
+% Základní parametry vstupního signálu
+fs = 48000;        % Vzorkovací frekvence 48 kHz
+t = 0:1/fs:0.03;   % Časová osa 
+f1 = 550;          % Frekvence 1. signálu 
+A1 = 6;            % Amplituda 1. signálu
+A2 = 4;            % Amplituda 2. signálu
+
+% Společné parametry experimentu
+A = A1 + A2;                                    % Výsledná amplituda vstupního signálu 
+T = 1 / fs;                                     % Vzorkovací perioda
+lambda = 1;                                     % Hranice překlápění [-lambda, lambda]
+bits = 7;                                       % Počet bitů pro kvantizaci
+L = 2^bits;                                     % Počet kvantizačních úrovní
+beta_g = ceil(A / (2 * lambda)) * (2 * lambda); % Horní odhad amplitudy
+J = round(6 * beta_g / lambda);                 % Výpočet délky úseku pro kappa_n
+
+% Definice modulo operátoru M_lambda
+M_lambda = @(f) 2 * lambda * ( (f / (2 * lambda) + 0.5) - floor(f / (2 * lambda) + 0.5) - 0.5 );
+
+% Testované hodnoty frekvence f2 (od 1650 do 2150 s krokem 50 Hz)
+f2_vals = 1650:50:2150;
+N_vals = zeros(size(f2_vals));
+SDR_vals = zeros(size(f2_vals));
+
+% Hlavní testovací cyklus přes jednotlivé hodnoty f2
+for i = 1 : length(f2_vals)
+    f2 = f2_vals(i);
+    Omega = 2 * pi * f2; % Přepočet maximální úhlové frekvence
+
+    % Generování vstupního signálu s aktuální frekvencí f2
+    x = A1 * sin(2 * pi * f1 * t) + A2 * sin(2 * pi * f2 * t);
+
+    % Modulo vzorkování a kvantizace
+    x_mod = M_lambda(x);
+    x_quant = (round((x_mod + lambda) / (2 * lambda) * (L - 1)) / (L - 1)) * (2 * lambda) - lambda;
+    y_eta = x_quant;
+
+    % Krok 1: Výpočet řádu diference N
+    N = ceil((log(lambda) - log(beta_g)) / log(T * Omega * exp(1)));
+
+    % Krok 2: N-tá diference
+    delta_N_y = diff(y_eta, N);
+
+    % Krok 3: Separace diference rezidua
+    delta_N_eg = M_lambda(delta_N_y) - delta_N_y;
+    s = delta_N_eg;
+
+    % Krok 4: Integrační cyklus pro n = 0 : N - 2
+    for n = 0 : N - 2
+        s = [0, cumsum(s)];
+        s = 2 * lambda * ceil(floor(s / lambda) / 2);
+        S2_s = [0, cumsum(s)];
+        kappa_n = floor((S2_s(1) - S2_s(J + 1)) / (12 * beta_g) + 0.5);
+        s = s + 2 * lambda * kappa_n;
+    end
+
+    % Krok 5: Rekonstrukce diskrétních vzorků
+    eps_final = [0, cumsum(s)];
+    gamma_final = eps_final + y_eta;
+
+    % Uložení výsledků
+    N_vals(i) = N;
+    SDR_vals(i) = 10 * log10(sum(x.^2) / sum((x - gamma_final).^2));
+end
+
+% Výpis tabulky do konzole
+fprintf('-------------------------------------------------------------\n');
+fprintf('| Frekvence f2 [Hz]     | Řád diference N [-] | SDR [dB]  |\n');
+fprintf('-------------------------------------------------------------\n');
+for i = 1 : length(f2_vals)
+    fprintf('| %21d | %19d | %9.2f |\n', f2_vals(i), N_vals(i), SDR_vals(i));
+end
+fprintf('-------------------------------------------------------------\n');
+
+% Vykreslení grafu závislosti SDR na frekvenci f2
+figure('Name', 'Závislost SDR na frekvenci f2', 'Position', [100, 100, 850, 500]);
+plot(f2_vals, SDR_vals, 'r-x', 'LineWidth', 1.8, 'MarkerSize', 7);
+xticks(1650:50:2150);
+xlim([1650, 2150]);
+ylim([-400, 100]);
+grid on;
+
+title('Závislost SDR na frekvenci f_2', 'FontWeight', 'bold');
+xlabel('Frekvence f_2 [Hz]', 'FontWeight', 'bold');
+ylabel('Odstup signálu od zkreslení SDR [dB]', 'FontWeight', 'bold');
