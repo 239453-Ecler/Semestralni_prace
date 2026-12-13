@@ -1,0 +1,119 @@
+clear all; 
+clc; 
+close all;
+
+% Základní parametry vstupního signálu
+fs = 48000;        % Vzorkovací frekvence 48 kHz
+t = 0:1/fs:0.03;   % Časová osa 
+f1 = 550;          % Frekvence 1. signálu
+f2 = 1650;         % Frekvence 2. signálu 
+A1 = 6;            % Amplituda 1. signálu 
+A2 = 4;            % Amplituda 2. signálu
+
+% Definice základních proměnných
+A = A1 + A2;                                    % Výsledná amplituda vstupního signálu
+T = 1/fs;                                       % Vzorkovací perioda
+lambda = 1;                                     % Hranice překlápění 
+bits = 7;                                       % Počet bitů pro kvantizaci
+Omega = 2*pi*f2;                                % Úhlová frekvence signálu 
+beta_g = ceil(A / (2 * lambda)) * (2 * lambda); % Horní odhad amplitudy 
+J = round(6 * beta_g / lambda);                 % Výpočet délky úseku
+
+% Generování vstupního signálu: pásmově omezený obdélník (do f2) + 2. složka f2
+x_obdelnik = zeros(size(t));
+K = floor(f2 / f1);                             
+for h = 1:2:K
+    x_obdelnik = x_obdelnik + (1 / h) * sin(2 * pi * h * f1 * t);
+end
+x_obdelnik = A1 * x_obdelnik / max(abs(x_obdelnik)); 
+x = x_obdelnik + A2 * sin(2 * pi * f2 * t);          
+
+% Modulo Vzorkování
+% Definice modulo operátoru M_lambda
+M_lambda = @(f) 2 * lambda * ( (f / (2 * lambda) + 0.5) - floor(f / (2 * lambda) + 0.5) - 0.5 );
+
+% Překlopení vstupního signálu
+x_mod = M_lambda(x);
+
+% Kvantování Modulo signálu
+L = 2^bits;
+x_quant = (round((x_mod + lambda) / (2 * lambda) * (L - 1)) / (L - 1)) * (2 * lambda) - lambda; 
+
+% Rekonstrukce podle Algoritmu 1 
+
+% Definice vstupního signálu
+y_eta = x_quant;
+
+% Krok 1: Výpočet řádu difference N 
+N = ceil((log(lambda) - log(beta_g)) / log(T * Omega * exp(1)));
+
+% Krok 2: Difference 
+delta_N_y = diff(y_eta, N);
+
+% 3) Výpočet Delta_N_eg 
+delta_N_eg = M_lambda(delta_N_y) - delta_N_y;
+s = delta_N_eg;
+
+% 4) Cyklus FOR pro n = 0 : N - 2
+for n = 0 : N - 2
+    % 1) Kumulativní součet 
+    s = [0, cumsum(s)]; 
+
+    % 2) Zaokrouhlení na patro 
+    s = 2 * lambda * ceil(floor(s / lambda) / 2); 
+
+    % 3) Výpočet korekční konstanty Kappa_n 
+    S2_s = [0, cumsum(s)]; 
+
+    % Rovnice pro Kappa_n 
+    kappa_n = floor((S2_s(1) - S2_s(J + 1)) / (12 * beta_g) + 0.5); 
+
+    % 4) Přičtení korekční konstanty
+    s = s + 2 * lambda * kappa_n;
+end
+
+% Krok 5: Rekonstrukce signálu
+eps_final = [0, cumsum(s)]; 
+gamma_final = eps_final + y_eta; 
+
+% Krok 6: Rekonstrukce spojitého signálu
+k = 0 : length(gamma_final) - 1;          
+t_cont = linspace(t(1), t(end), length(t) * 10); 
+
+g_final_soft = zeros(size(t_cont));
+for idx = 1 : length(k)
+    g_final_soft = g_final_soft + gamma_final(idx) * sinc(t_cont / T - k(idx));
+end
+
+% Výpočet SDR 
+SDR = 10 * log10(sum(x.^2) / sum((x - gamma_final).^2));
+fprintf('Řád diference N = %d, SDR = %.2f dB\n', N, SDR);
+
+% Vykreslení Grafů
+figure('Name', 'Unlimited Sampling - Rekonstrukce (obdélník)', 'Position', [100, 100, 900, 750]);
+
+% Vykreslení původního signálu
+subplot(3, 1, 1);
+plot(t, x, 'b', 'LineWidth', 1.2);
+title('Původní signál g(t)');
+xlim([0, 0.03]); ylim([-10, 10]);
+xlabel('Čas [s]'); ylabel('Amplituda');
+grid on;
+
+% Vykreslení modulo signálu
+subplot(3, 1, 2);
+plot(t, x_mod, 'Color', [0.8 0.4 0], 'LineWidth', 1);
+title(['Namodulovaný signál (\lambda = ', num2str(lambda), ', ', num2str(bits), ' bity)']);
+xlim([0, 0.03]); ylim([-1, 1]);
+xlabel('Čas [s]'); ylabel('Amplituda');
+grid on;
+
+% 3. Vykreslení rekonstruovaného signálu v porovnání s původním
+subplot(3, 1, 3);
+plot(t, x, 'b--', 'LineWidth', 1.5); hold on;
+plot(t_cont, g_final_soft, 'r', 'LineWidth', 1.2);
+title(['Rekonstruovaný signál při (N = ', num2str(N), ')']);
+legend('Vstupní signál', 'Rekonstruovaný signál');
+xlim([0, 0.03]); ylim([-10, 10]);
+xlabel('Čas [s]'); ylabel('Amplituda');
+grid on;
